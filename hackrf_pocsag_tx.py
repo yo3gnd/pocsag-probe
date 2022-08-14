@@ -2,6 +2,7 @@
 
 import argparse, math, re, subprocess
 import tempfile, time
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
 import numpy as np
@@ -28,38 +29,27 @@ def render_message_template(message, freq_hz):
 
 def parse_frequency(value):
     text = str(value).strip().replace("_", "")
-    if not text:
-        raise argparse.ArgumentTypeError("empty freq")
-
-    try:
-        numeric = float(text)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"bad freq: {value!r}") from exc
-
-    if numeric <= 0:
-        raise argparse.ArgumentTypeError("wtf freq")
+    if not text: raise argparse.ArgumentTypeError()
 
     if "." in text:
-        hz = int(round(numeric * 1000000))
+        if not re.fullmatch(r"\d+\.\d+", text):
+            raise argparse.ArgumentTypeError()
+        try:
+            hz = int((Decimal(text) * 1000000).to_integral_value(rounding=ROUND_HALF_UP))
+        except InvalidOperation:
+            raise argparse.ArgumentTypeError()
     else:
-        whole = int(round(numeric))
-        if whole >= 1000000:
-            hz = whole
-        elif whole >= 1000:
-            hz = whole * 1000
-        else:
-            hz = whole * 1000000
+        if not text.isdigit():
+            raise argparse.ArgumentTypeError()
+        hz = int(text)
 
+    if hz <= 0:
+        raise argparse.ArgumentTypeError()
     return hz
 
 
 def parse_mhz_strict(value):
-    text = str(value).strip().replace("_", "")
-    if not re.fullmatch(r"\d+\.\d{3}", text):
-        raise argparse.ArgumentTypeError( f"freq format xxx.yyy MHz. this is bad: {value!r}")
-
-    mhz, khz = text.split(".")
-    return int(mhz) * 1000000 + int(khz) * 1000
+    return parse_frequency(value)
 
 
 def parse_args():
@@ -82,7 +72,7 @@ def parse_args():
         "--freq",
         type=parse_frequency,
         default=parse_frequency("439.9875"),
-        help="Transmit frequency. Accepts MHz like 439.9875, kHz like 439987, or Hz like 439987500.",
+        help="Transmit frequency. Use MHz like 439.9875 or Hz like 439987500.",
     )
     parser.add_argument(
         "--min-freq",

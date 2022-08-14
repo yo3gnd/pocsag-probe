@@ -1,8 +1,33 @@
 #!/usr/bin/env python3
 
 import argparse, math, osmosdr
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from fractions import Fraction
 from gnuradio import analog, blocks, filter, gr
+
+
+def parse_frequency(value):
+    text = str(value).strip().replace("_", "")
+    if not text: raise argparse.ArgumentTypeError()
+
+    if "." in text:
+        if "." not in text or text.count(".") != 1:
+            raise argparse.ArgumentTypeError()
+        left, right = text.split(".")
+        if not left or not right or not left.isdigit() or not right.isdigit():
+            raise argparse.ArgumentTypeError()
+        try:
+            hz = int((Decimal(text) * 1000000).to_integral_value(rounding=ROUND_HALF_UP))
+        except InvalidOperation:
+            raise argparse.ArgumentTypeError()
+    else:
+        if not text.isdigit():
+            raise argparse.ArgumentTypeError()
+        hz = int(text)
+
+    if hz <= 0:
+        raise argparse.ArgumentTypeError()
+    return hz
 
 
 def parse_args():
@@ -12,9 +37,9 @@ def parse_args():
     )
     parser.add_argument(
         "--freq",
-        type=float,
-        default=433920000,
-        help="tx freq",
+        type=parse_frequency,
+        default=parse_frequency("433.920"),
+        help="tx freq, use MHz or Hz",
     )
     parser.add_argument(
         "--tone",
