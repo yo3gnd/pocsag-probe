@@ -212,7 +212,7 @@ def resolve_frequencies(args):
 
 
 def even_parity(value):
-    return bin(value).count("1") & 1
+    return value.bit_count() & 1
 
 
 def pocsag_code(data):
