@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import argparse, math, re, subprocess
+import argparse, math, re, shutil, subprocess
 import tempfile, time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
@@ -13,6 +13,7 @@ POCSAG_IDLE = 0x7A89C197
 BCH_POLY = 0x769
 NUM_BATCH_WORDS = 16
 PREAMBLE_BITS = 576
+MAX_RIC = (1 << 21) - 1
 
 NUMERIC_TABLE = "084 2.6]195-3U7["
 NUMERIC_ENCODE = {char: index for index, char in enumerate(NUMERIC_TABLE)}
@@ -23,8 +24,20 @@ def format_mhz(freq_hz):
     return f"{freq_hz / 1e6:.3f}"
 
 
-def render_message_template(message, freq_hz):
-    return message.replace("_freq_", format_mhz(freq_hz))
+def fmt_ric(ric):
+    return str(ric).zfill(len(str(MAX_RIC)))
+
+
+def fmt_pf(freq_hz):
+    s = f"{freq_hz / 1e6:.6f}"
+    l, r = s.split(".")
+    r = r.rstrip("0")
+    if len(r) < 3: r = r.ljust(3, "0")
+    return l + "." + r
+
+
+def render_message_template(message, freq_hz, ric):
+    return message.replace("_freq_", format_mhz(freq_hz)).replace("_ric_", fmt_ric(ric))
 
 
 def parse_frequency(value):
@@ -52,18 +65,21 @@ def parse_mhz_strict(value):
     return parse_frequency(value)
 
 
+def parse_ric(v):
+    try: ric = int(str(v).strip(), 10)
+    except ValueError: raise argparse.ArgumentTypeError()
+    if ric < 0 or ric > MAX_RIC: raise argparse.ArgumentTypeError()
+    return ric
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Transmit a POCSAG message with a HackRF One.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument(
-        "--ric",
-        type=int,
-        help="Destination RIC.",
-    )
-    parser.add_argument("--ric-min", type=int, help="ric start")
-    parser.add_argument("--ric-max", type=int, help="ric end")
+    parser.add_argument("--ric", type=parse_ric, help="Destination RIC.")
+    parser.add_argument("--ric-min", type=parse_ric, help="ric start")
+    parser.add_argument("--ric-max", type=parse_ric, help="ric end")
     parser.add_argument("--ric-file", type=Path, help="ric list")
     parser.add_argument(
         "--message",
@@ -165,13 +181,13 @@ def parse_args():
         action="store_true",
         help="Generate the waveform but do not key the transmitter.",
     )
+    parser.add_argument("--no-progress", action="store_true", help="progress")
     args = parser.parse_args()
 
     if (args.min_freq is None) != (args.max_freq is None):
         parser.error("--min-freq and --max-freq must be provided together")
 
-    if not args.ric_file and (args.ric_min is None) != (args.ric_max is None):
-        parser.error("--ric-min and --ric-max must be provided together")
+    if not args.ric_file and (args.ric_min is None) != (args.ric_max is None): parser.error("--ric-min and --ric-max must be provided together")
 
     if args.step <= 0:
         parser.error("--step must be positive")
@@ -179,14 +195,11 @@ def parse_args():
     if args.min_freq is not None and args.max_freq < args.min_freq:
         parser.error("--max-freq must be greater than or equal to --min-freq")
 
-    if not args.ric_file and args.ric_min is not None and args.ric_max < args.ric_min:
-        parser.error("--ric-max must be greater than or equal to --ric-min")
+    if not args.ric_file and args.ric_min is not None and args.ric_max < args.ric_min: parser.error("--ric-max must be greater than or equal to --ric-min")
 
-    if not args.ric_file and args.min_freq is not None and args.ric_min is not None:
-        parser.error("pick freq range or ric range")
+    if not args.ric_file and args.min_freq is not None and args.ric_min is not None: parser.error("pick freq range or ric range")
 
-    if args.ric_file is None and args.ric is None and args.ric_min is None:
-        parser.error("--ric needed")
+    if args.ric_file is None and args.ric is None and args.ric_min is None: parser.error("--ric needed")
 
     return args
 
@@ -227,24 +240,39 @@ def resolve_frequencies(args):
 
 def resolve_rics(args):
     if args.ric_file:
-        rics = []
-        for line in args.ric_file.read_text().splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            rics.append(int(line))
-        if not rics:
-            raise ValueError()
-        return rics
+        rs = []
+        for ln in args.ric_file.read_text().splitlines():
+            ln = ln.strip()
+            if not ln: continue
+            try: rs.append(parse_ric(ln))
+            except argparse.ArgumentTypeError:
+                if args.no_progress: print(f"bad ric {ln!r}")
+        if not rs: raise ValueError()
+        return rs
 
-    if args.ric_min is not None:
-        return list(range(args.ric_min, args.ric_max + 1))
+    if args.ric_min is not None: return list(range(args.ric_min, args.ric_max + 1))
 
     return [args.ric]
 
 
 def even_parity(value):
     return value.bit_count() & 1
+
+
+def pbar(sent, total, freq_hz, ric, cw, fw):
+    p = 0 if total <= 0 else int((sent * 100) / total)
+    cnt = f"{sent:>{cw}}/{str(total).ljust(cw)}"
+    freq = fmt_pf(freq_hz).ljust(fw)
+    tail = f"] {p:3d}% {cnt}  {freq} {fmt_ric(ric)}"
+    cols = shutil.get_terminal_size((80, 20)).columns
+    w = cols - len(tail) - 1
+    if w < 1: w = 1
+    n = 0 if total <= 0 else (sent * w) // total
+    return "[" + ("#" * n) + ("-" * (w - n)) + tail
+
+
+def prog(sent, total, freq_hz, ric, cw, fw):
+    print("\r" + pbar(sent, total, freq_hz, ric, cw, fw), end="", flush=True)
 
 
 def pocsag_code(data):
@@ -365,7 +393,7 @@ def generate_iq(args, bits):
 
 
 def build_waveform(args):
-    rendered_message = render_message_template(args.message, args.freq)
+    rendered_message = render_message_template(args.message, args.freq, args.ric)
 
     if args.encoding == "alpha":
         message_bits = encode_alpha_bits(rendered_message)
@@ -398,7 +426,8 @@ def run_hackrf_transfer(args, iq_path):
     ]
     if args.serial:
         cmd[1:1] = ["-d", args.serial]
-    subprocess.run(cmd, check=True)
+    if args.no_progress: subprocess.run(cmd, check=True)
+    else: subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def get_iq_path(args, baud, freq_hz, ric, multi_variant):
@@ -427,14 +456,15 @@ def run_once(args, ric, baud, freq_hz, multi_variant):
     args.freq = freq_hz
     iq, duration, codeword_count, rendered_message = build_waveform(args)
 
-    print(f"Prepared POCSAG {args.baud} message for ric {args.ric} " f"on {format_mhz(args.freq)} MHz")
-    print(f"encoding={args.encoding} function={args.function} " f"codewords={codeword_count} duration={duration:.3f}s")
-    print(f"message={rendered_message!r}")
+    if args.no_progress:
+        print(f"Prepared POCSAG {args.baud} message for ric {args.ric} " f"on {format_mhz(args.freq)} MHz")
+        print(f"encoding={args.encoding} function={args.function} " f"codewords={codeword_count} duration={duration:.3f}s")
+        print(f"message={rendered_message!r}")
 
     iq_path, should_cleanup = get_iq_path(args, baud, freq_hz, ric, multi_variant)
     iq_path.write_bytes(iq.tobytes())
 
-    print(f"IQ file: {iq_path}")
+    if args.no_progress: print(f"IQ file: {iq_path}")
 
     if args.no_transmit:
         return
@@ -455,15 +485,23 @@ def main():
 
     total_runs = len(freqs) * len(bauds) * len(rics)
     run_index = 0
+    cw = len(str(total_runs))
+    fw = max(len(fmt_pf(freq_hz)) for freq_hz in freqs)
 
     for freq_hz in freqs:
         for ric in rics:
             for baud in bauds:
+                if not args.no_progress: prog(run_index, total_runs, freq_hz, ric, cw, fw)
                 run_once(args, ric, baud, freq_hz, multi_variant)
                 run_index += 1
-                if run_index < total_runs:
+                if not args.no_progress: prog(run_index, total_runs, freq_hz, ric, cw, fw)
+                if run_index < total_runs and args.no_progress:
                     print(f"Waiting {INTER_TX_PAUSE_SECONDS:.1f} s before next transmission")
                     time.sleep(INTER_TX_PAUSE_SECONDS)
+                elif run_index < total_runs:
+                    time.sleep(INTER_TX_PAUSE_SECONDS)
+
+    if not args.no_progress: print()
 
 
 if __name__ == "__main__":
