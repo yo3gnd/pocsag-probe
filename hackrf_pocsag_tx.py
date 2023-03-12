@@ -58,11 +58,13 @@ def parse_args():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
-        "--capcode",
+        "--ric",
         type=int,
-        required=True,
         help="Destination RIC.",
     )
+    parser.add_argument("--ric-min", type=int, help="ric start")
+    parser.add_argument("--ric-max", type=int, help="ric end")
+    parser.add_argument("--ric-file", type=Path, help="ric list")
     parser.add_argument(
         "--message",
         required=True,
@@ -168,11 +170,23 @@ def parse_args():
     if (args.min_freq is None) != (args.max_freq is None):
         parser.error("--min-freq and --max-freq must be provided together")
 
+    if not args.ric_file and (args.ric_min is None) != (args.ric_max is None):
+        parser.error("--ric-min and --ric-max must be provided together")
+
     if args.step <= 0:
         parser.error("--step must be positive")
 
     if args.min_freq is not None and args.max_freq < args.min_freq:
         parser.error("--max-freq must be greater than or equal to --min-freq")
+
+    if not args.ric_file and args.ric_min is not None and args.ric_max < args.ric_min:
+        parser.error("--ric-max must be greater than or equal to --ric-min")
+
+    if not args.ric_file and args.min_freq is not None and args.ric_min is not None:
+        parser.error("pick freq range or ric range")
+
+    if args.ric_file is None and args.ric is None and args.ric_min is None:
+        parser.error("--ric needed")
 
     return args
 
@@ -209,6 +223,24 @@ def resolve_frequencies(args):
         freqs.append(current)
         current += args.step
     return freqs
+
+
+def resolve_rics(args):
+    if args.ric_file:
+        rics = []
+        for line in args.ric_file.read_text().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            rics.append(int(line))
+        if not rics:
+            raise ValueError()
+        return rics
+
+    if args.ric_min is not None:
+        return list(range(args.ric_min, args.ric_max + 1))
+
+    return [args.ric]
 
 
 def even_parity(value):
@@ -275,16 +307,16 @@ def bits_to_message_words(bits):
     return words
 
 
-def make_address_word(capcode, function):
-    payload = ((capcode >> 3) << 2) | (function & 0x3)
+def make_address_word(ric, function):
+    payload = ((ric >> 3) << 2) | (function & 0x3)
     return pocsag_code(payload)
 
 
-def build_codewords(capcode, function, message_words):
-    frame = capcode & 0x7
+def build_codewords(ric, function, message_words):
+    frame = ric & 0x7
     slot = frame * 2
     batch = [POCSAG_IDLE] * NUM_BATCH_WORDS
-    batch[slot] = make_address_word(capcode, function)
+    batch[slot] = make_address_word(ric, function)
     slot += 1
 
     batches = []
@@ -341,7 +373,7 @@ def build_waveform(args):
         message_bits = encode_numeric_bits(rendered_message)
 
     message_words = bits_to_message_words(message_bits)
-    codewords = build_codewords(args.capcode, args.function, message_words)
+    codewords = build_codewords(args.ric, args.function, message_words)
     bits = codewords_to_bits(codewords)
     iq = generate_iq(args, bits)
     duration = len(iq) / 2 / args.sample_rate
@@ -369,10 +401,10 @@ def run_hackrf_transfer(args, iq_path):
     subprocess.run(cmd, check=True)
 
 
-def get_iq_path(args, baud, freq_hz, multi_variant):
+def get_iq_path(args, baud, freq_hz, ric, multi_variant):
     if not args.save_iq:
         temp = tempfile.NamedTemporaryFile(
-            prefix=f"hackrf-pocsag-{format_mhz(freq_hz).replace('.', '_')}MHz-{baud}-",
+            prefix=f"hackrf-pocsag-{format_mhz(freq_hz).replace('.', '_')}MHz-ric{ric}-{baud}-",
             suffix=".cs8",
             delete=False,
         )
@@ -386,19 +418,20 @@ def get_iq_path(args, baud, freq_hz, multi_variant):
     stem = args.save_iq.stem if args.save_iq.suffix else args.save_iq.name
     parent = args.save_iq.parent
     freq_label = f"{format_mhz(freq_hz).replace('.', '_')}MHz"
-    return parent / f"{stem}_{freq_label}_{baud}{suffix}", False
+    return parent / f"{stem}_{freq_label}_ric{ric}_{baud}{suffix}", False
 
 
-def run_once(args, baud, freq_hz, multi_variant):
+def run_once(args, ric, baud, freq_hz, multi_variant):
+    args.ric = ric
     args.baud = baud
     args.freq = freq_hz
     iq, duration, codeword_count, rendered_message = build_waveform(args)
 
-    print(f"Prepared POCSAG {args.baud} message for capcode {args.capcode} " f"on {format_mhz(args.freq)} MHz")
+    print(f"Prepared POCSAG {args.baud} message for ric {args.ric} " f"on {format_mhz(args.freq)} MHz")
     print(f"encoding={args.encoding} function={args.function} " f"codewords={codeword_count} duration={duration:.3f}s")
     print(f"message={rendered_message!r}")
 
-    iq_path, should_cleanup = get_iq_path(args, baud, freq_hz, multi_variant)
+    iq_path, should_cleanup = get_iq_path(args, baud, freq_hz, ric, multi_variant)
     iq_path.write_bytes(iq.tobytes())
 
     print(f"IQ file: {iq_path}")
@@ -417,18 +450,20 @@ def main():
     args = parse_args()
     bauds = resolve_bauds(args.baud)
     freqs = resolve_frequencies(args)
-    multi_variant = len(bauds) > 1 or len(freqs) > 1
+    rics = resolve_rics(args)
+    multi_variant = len(bauds) > 1 or len(freqs) > 1 or len(rics) > 1
 
-    total_runs = len(freqs) * len(bauds)
+    total_runs = len(freqs) * len(bauds) * len(rics)
     run_index = 0
 
     for freq_hz in freqs:
-        for baud in bauds:
-            run_once(args, baud, freq_hz, multi_variant)
-            run_index += 1
-            if run_index < total_runs:
-                print(f"Waiting {INTER_TX_PAUSE_SECONDS:.1f} s before next transmission")
-                time.sleep(INTER_TX_PAUSE_SECONDS)
+        for ric in rics:
+            for baud in bauds:
+                run_once(args, ric, baud, freq_hz, multi_variant)
+                run_index += 1
+                if run_index < total_runs:
+                    print(f"Waiting {INTER_TX_PAUSE_SECONDS:.1f} s before next transmission")
+                    time.sleep(INTER_TX_PAUSE_SECONDS)
 
 
 if __name__ == "__main__":
