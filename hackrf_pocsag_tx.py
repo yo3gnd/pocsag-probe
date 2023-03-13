@@ -176,6 +176,8 @@ def parse_args():
         type=Path,
         help="Optional output path for the generated signed int8 IQ file.",
     )
+    parser.add_argument("--target", choices=("hackrf", "rpitx"), default="hackrf", help="tx")
+    parser.add_argument("--rpitx-dir", type=Path, help="rpitx dir")
     parser.add_argument(
         "--no-transmit",
         action="store_true",
@@ -200,6 +202,8 @@ def parse_args():
     if not args.ric_file and args.min_freq is not None and args.ric_min is not None: parser.error("pick freq range or ric range")
 
     if args.ric_file is None and args.ric is None and args.ric_min is None: parser.error("--ric needed")
+    if args.target == "rpitx" and args.rpitx_dir is None: parser.error("--rpitx-dir needed")
+    if args.target == "rpitx" and args.save_iq: parser.error("no save-iq on rpitx")
 
     return args
 
@@ -430,6 +434,21 @@ def run_hackrf_transfer(args, iq_path):
     else: subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def rpbin(args):
+    p = args.rpitx_dir / "pocsag"
+    if not p.is_file(): raise ValueError()
+    return p
+
+
+def run_rpitx(args, msg):
+    cmd = ["sudo", str(rpbin(args)), "-f", str(int(args.freq)), "-r", str(int(args.baud)), "-b", str(int(args.function)), "-t", "1"]
+    if args.encoding == "numeric": cmd.append("-n")
+    if args.invert: cmd.append("-i")
+    data = f"{args.ric}:{msg}".encode()
+    if args.no_progress: subprocess.run(cmd, input=data, check=True)
+    else: subprocess.run(cmd, input=data, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def get_iq_path(args, baud, freq_hz, ric, multi_variant):
     if not args.save_iq:
         temp = tempfile.NamedTemporaryFile(
@@ -454,6 +473,16 @@ def run_once(args, ric, baud, freq_hz, multi_variant):
     args.ric = ric
     args.baud = baud
     args.freq = freq_hz
+    if args.target == "rpitx":
+        msg = render_message_template(args.message, args.freq, args.ric)
+        if args.no_progress:
+            print(f"Prepared RPiTX POCSAG {args.baud} message for ric {args.ric} " f"on {format_mhz(args.freq)} MHz")
+            print(f"encoding={args.encoding} function={args.function}")
+            print(f"message={msg!r}")
+        if args.no_transmit: return
+        run_rpitx(args, msg)
+        return
+
     iq, duration, codeword_count, rendered_message = build_waveform(args)
 
     if args.no_progress:
@@ -466,14 +495,11 @@ def run_once(args, ric, baud, freq_hz, multi_variant):
 
     if args.no_progress: print(f"IQ file: {iq_path}")
 
-    if args.no_transmit:
-        return
+    if args.no_transmit: return
 
-    try:
-        run_hackrf_transfer(args, iq_path)
+    try: run_hackrf_transfer(args, iq_path)
     finally:
-        if should_cleanup:
-            iq_path.unlink(missing_ok=True)
+        if should_cleanup: iq_path.unlink(missing_ok=True)
 
 
 def main():
