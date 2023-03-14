@@ -72,6 +72,10 @@ def parse_ric(v):
     return ric
 
 
+def expand_ric_search(pat):
+    raise NotImplementedError()
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Transmit a POCSAG message with a HackRF One.",
