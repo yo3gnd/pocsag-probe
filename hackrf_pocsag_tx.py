@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 
-import argparse, math, re, shutil, subprocess
-import tempfile, time
+import argparse, math, re, shutil, subprocess, tempfile, time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
@@ -73,7 +72,47 @@ def parse_ric(v):
 
 
 def expand_ric_search(pat):
-    raise NotImplementedError()
+    s = str(pat).strip()
+    if not s: raise ValueError()
+    s = s.replace("x", "?").replace("X", "?")
+
+    if s.isdigit():
+        if len(s) < len(str(MAX_RIC)): s = "*" + s
+        else:
+            try: v = parse_ric(s)
+            except argparse.ArgumentTypeError: raise ValueError()
+            return [v]
+
+    if "*" not in s and len(s) < len(str(MAX_RIC)): s = "*" + s
+
+    if any(ch not in "0123456789?*" for ch in s): raise ValueError()
+    if s.count("*") > 1: raise ValueError()
+
+    if "*" in s:
+        i = s.index("*")
+        if "?" in s[:i]: raise ValueError()
+        n = 8 - len(s)
+        if n <= 0: raise ValueError()
+        s = s.replace("*", "?" * n)
+
+    if len(s) != len(str(MAX_RIC)): raise ValueError()
+
+    out = []
+
+    def go(i, cur):
+        if i == len(s):
+            v = int(cur)
+            if v <= MAX_RIC: out.append(v)
+            return
+        ch = s[i]
+        if ch == "?":
+            for d in "0123456789": go(i + 1, cur + d)
+            return
+        go(i + 1, cur + ch)
+
+    go(0, "")
+    if not out: raise ValueError()
+    return out
 
 
 def parse_args():
@@ -82,6 +121,7 @@ def parse_args():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--ric", type=parse_ric, help="Destination RIC.")
+    parser.add_argument("--ric-search", help="ric search")
     parser.add_argument("--ric-min", type=parse_ric, help="ric start")
     parser.add_argument("--ric-max", type=parse_ric, help="ric end")
     parser.add_argument("--ric-file", type=Path, help="ric list")
@@ -204,8 +244,9 @@ def parse_args():
     if not args.ric_file and args.ric_min is not None and args.ric_max < args.ric_min: parser.error("--ric-max must be greater than or equal to --ric-min")
 
     if not args.ric_file and args.min_freq is not None and args.ric_min is not None: parser.error("pick freq range or ric range")
+    if args.ric_search and (args.ric is not None or args.ric_min is not None or args.ric_max is not None or args.ric_file is not None): parser.error("pick one ric source")
 
-    if args.ric_file is None and args.ric is None and args.ric_min is None: parser.error("--ric needed")
+    if args.ric_search is None and args.ric_file is None and args.ric is None and args.ric_min is None: parser.error("--ric needed")
     if args.target == "rpitx" and args.rpitx_dir is None: parser.error("--rpitx-dir needed")
     if args.target == "rpitx" and args.save_iq: parser.error("no save-iq on rpitx")
 
@@ -247,6 +288,8 @@ def resolve_frequencies(args):
 
 
 def resolve_rics(args):
+    if args.ric_search: return expand_ric_search(args.ric_search)
+
     if args.ric_file:
         rs = []
         for ln in args.ric_file.read_text().splitlines():
@@ -447,7 +490,7 @@ def rpbin(args):
 def run_rpitx(args, msg):
     cmd = ["sudo", str(rpbin(args)), "-f", str(int(args.freq)), "-r", str(int(args.baud)), "-b", str(int(args.function)), "-t", "1"]
     if args.encoding == "numeric": cmd.append("-n")
-    if args.invert: cmd.append("-i")
+    if not args.invert: cmd.append("-i")
     data = f"{args.ric}:{msg}".encode()
     if args.no_progress: subprocess.run(cmd, input=data, check=True)
     else: subprocess.run(cmd, input=data, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
