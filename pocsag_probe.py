@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse, math, re, shutil, subprocess, tempfile, time
+from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
@@ -36,7 +37,9 @@ def fmt_pf(freq_hz):
 
 
 def render_message_template(message, freq_hz, ric):
-    return message.replace("_freq_", format_mhz(freq_hz)).replace("_ric_", fmt_ric(ric))
+    now = datetime.now()
+    utc = datetime.utcnow()
+    return message.replace("_freq_", format_mhz(freq_hz)).replace("_ric_", fmt_ric(ric)).replace("_dt_", now.strftime("%Y-%m-%d")).replace("_date_", now.strftime("%a, %d %b %Y")).replace("_tm_utc_", utc.strftime("%H%M%S")).replace("_tm_", now.strftime("%H%M%S")).replace("_time_utc_", utc.strftime("%H:%M")).replace("_time_", now.strftime("%H:%M")).replace("_timeext_", now.strftime("%H:%M:%S"))
 
 
 def parse_frequency(value):
@@ -243,7 +246,6 @@ def parse_args():
 
     if not args.ric_file and args.ric_min is not None and args.ric_max < args.ric_min: parser.error("--ric-max must be greater than or equal to --ric-min")
 
-    if not args.ric_file and args.min_freq is not None and args.ric_min is not None: parser.error("pick freq range or ric range")
     if args.ric_search and (args.ric is not None or args.ric_min is not None or args.ric_max is not None or args.ric_file is not None): parser.error("pick one ric source")
 
     if args.ric_search is None and args.ric_file is None and args.ric is None and args.ric_min is None: parser.error("--ric needed")

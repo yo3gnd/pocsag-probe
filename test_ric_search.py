@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
-from hackrf_pocsag_tx import expand_ric_search, MAX_RIC
+import re
+
+from pocsag_probe import expand_ric_search, MAX_RIC, render_message_template
 
 
 def xs(p):
@@ -87,6 +89,17 @@ def t_shape():
         all7(p)
 
 
+def t_tpl():
+    s = render_message_template("_dt_ _date_ _tm_ _tm_utc_ _time_ _time_utc_ _timeext_ _freq_ _ric_", 153850000, 118)
+    assert re.search(r"\b\d{4}-\d{2}-\d{2}\b", s), s
+    assert re.search(r"\b[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4}\b", s), s
+    assert len(re.findall(r"\b\d{6}\b", s)) >= 2, s
+    assert len(re.findall(r"\b\d{2}:\d{2}\b", s)) >= 2, s
+    assert re.search(r"\b\d{2}:\d{2}:\d{2}\b", s), s
+    assert "153.850" in s, s
+    assert "0000118" in s, s
+
+
 def main():
     t_suffix()
     t_star()
@@ -95,6 +108,7 @@ def main():
     t_long_suffix()
     t_bad()
     t_shape()
+    t_tpl()
     print("ok")
 
 
